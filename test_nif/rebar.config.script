@@ -1,0 +1,65 @@
+%% Dynamic rebar config script
+%% Conditionally adds compiler flags based on OS and available tools
+
+OsType = os:type(),
+
+%% Detect if we're on a 64-bit system
+WordSize = erlang:system_info(wordsize),
+Is64Bit = WordSize =:= 8,
+
+%% Build platform-specific CFLAGS
+PlatformCFlags = case OsType of
+    {unix, darwin} ->
+        " -DPLATFORM_DARWIN";
+    {unix, linux} ->
+        " -DPLATFORM_LINUX";
+    {win32, _} ->
+        " -DPLATFORM_WINDOWS";
+    _ ->
+        ""
+end,
+
+ArchFlags = case Is64Bit of
+    true -> " -DARCH_64BIT";
+    false -> " -DARCH_32BIT"
+end,
+
+%% Check for optional feature: if TEST_NIF_EXTRA env var is set, enable it
+ExtraFlags = case os:getenv("TEST_NIF_EXTRA") of
+    false -> "";
+    Value -> " -DEXTRA_FEATURE=\"" ++ Value ++ "\""
+end,
+
+%% Detect compiler for LTO support (similar to jiffy)
+CC = case os:getenv("CC") of
+    false -> "cc";
+    CCVal -> CCVal
+end,
+
+LtoCheck = "echo 'int main(){return 0;}' | " ++ CC ++ " -c -x c -o /dev/null -flto - 2>/dev/null",
+LtoFlag = case os:cmd(LtoCheck) of
+    [] -> "-flto";
+    _ -> ""
+end,
+
+%% Merge into existing port_env
+{port_env, ExistingPortEnv} = lists:keyfind(port_env, 1, CONFIG),
+
+NewCFlags = "$CFLAGS" ++ PlatformCFlags ++ ArchFlags ++ ExtraFlags ++ " " ++ LtoFlag,
+
+UpdatedPortEnv = lists:keystore("CFLAGS", 1, ExistingPortEnv,
+    {"CFLAGS", NewCFlags}),
+
+%% Inject the pc plugin for compilation
+Config1 = lists:keystore(port_env, 1, CONFIG, {port_env, UpdatedPortEnv}),
+Config2 = Config1 ++ [
+    {plugins, [pc]},
+    {provider_hooks, [
+        {pre, [
+            {compile, {pc, compile}},
+            {clean, {pc, clean}}
+        ]}
+    ]}
+],
+
+Config2.
